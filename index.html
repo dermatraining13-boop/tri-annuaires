@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Tri des annuaires</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 1rem/1.5 system-ui, sans-serif;
+      color: #15252a;
+      background: #f3f6f4;
+      --accent: #135c52;
+      --border: #c4cfcc;
+      --muted: #465c60;
+    }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+
+    main {
+      width: min(100% - 2rem, 66rem);
+      margin: 0 auto;
+      padding: clamp(2rem, 6vw, 4.5rem) 0 3rem;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(2.15rem, 5vw, 3.3rem);
+      line-height: 1.1;
+      letter-spacing: -.045em;
+    }
+
+    h2 { margin: 0 0 .4rem; font-size: 1.3rem; }
+    p { margin: .55rem 0 0; }
+    header p { max-width: 46rem; color: var(--muted); }
+
+    form, #results {
+      margin-top: 1.5rem;
+      padding: clamp(1rem, 3vw, 1.75rem);
+      background: white;
+      border: 1px solid var(--border);
+      border-radius: 1rem;
+    }
+
+    .fields {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+      gap: 1.25rem;
+    }
+
+    label { display: block; font-weight: 650; }
+    .hint { margin: .1rem 0 .45rem; color: var(--muted); font-size: .9rem; }
+
+    textarea, button, input { font: inherit; }
+    textarea {
+      display: block;
+      width: 100%;
+      min-height: 10rem;
+      padding: .7rem .75rem;
+      border: 1px solid #879a96;
+      border-radius: .55rem;
+      resize: vertical;
+    }
+
+    :focus-visible { outline: 3px solid #136f9b; outline-offset: 3px; }
+
+    .file-label {
+      display: inline-block;
+      margin-top: .75rem;
+      font-size: .9rem;
+    }
+
+    input[type=file] { display: block; max-width: 100%; margin-top: .35rem; }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: .55rem;
+      margin-top: 1.15rem;
+    }
+
+    button {
+      min-height: 2.75rem;
+      padding: .55rem .95rem;
+      border: 1px solid var(--accent);
+      border-radius: .55rem;
+      color: var(--accent);
+      background: white;
+      font-weight: 650;
+      cursor: pointer;
+    }
+
+    button[type=submit] { color: white; background: var(--accent); }
+    #message { color: #79421f; }
+
+    table {
+      width: 100%;
+      margin-top: .85rem;
+      border-collapse: collapse;
+      text-align: left;
+    }
+
+    th, td { padding: .55rem .35rem; border-bottom: 1px solid var(--border); }
+    td:first-child { overflow-wrap: anywhere; }
+    td:last-child { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Tri des annuaires</h1>
+      <p>Compare de nouveaux sites à ton suivi de backlinks pour repérer les domaines déjà répertoriés. La comparaison se fait dans ton navigateur.</p>
+    </header>
+
+    <form id="comparison">
+      <div class="fields">
+        <div>
+          <label for="existing">Suivi existant</label>
+          <p id="existing-hint" class="hint">Colle ton suivi ou importe un fichier texte, CSV ou Markdown.</p>
+          <textarea id="existing" aria-describedby="existing-hint" spellcheck="false"></textarea>
+          <label for="source-file" class="file-label">Importer le suivi</label>
+          <input id="source-file" type="file" accept=".txt,.csv,.tsv,.md,.markdown,text/plain,text/csv,text/markdown">
+        </div>
+        <div>
+          <label for="candidates">Sites à vérifier</label>
+          <p id="candidates-hint" class="hint">Colle la liste de liens ou de domaines à comparer.</p>
+          <textarea id="candidates" aria-describedby="candidates-hint" spellcheck="false"></textarea>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="submit">Comparer les domaines</button>
+        <button type="button" id="example">Charger un exemple</button>
+      </div>
+      <p id="message" role="status" hidden></p>
+    </form>
+
+    <section id="results" aria-labelledby="results-title" hidden>
+      <h2 id="results-title">Résultats</h2>
+      <p id="summary" role="status"></p>
+      <table>
+        <thead>
+          <tr><th scope="col">Domaine</th><th scope="col">Statut</th></tr>
+        </thead>
+        <tbody id="result-rows"></tbody>
+      </table>
+      <div class="actions">
+        <button type="button" id="export">Télécharger le CSV</button>
+      </div>
+    </section>
+  </main>
+  <script>
+    "use strict";
+
+    const linksInText = /\bhttps?:\/\/[^\s<>"'|,;)\]]+/giu;
+    const domainAndPath = /^(?:[\p{L}\d](?:[\p{L}\d-]*[\p{L}\d])?\.)+[\p{L}][\p{L}\d-]+\.?(?::\d+)?(?:[/?#][^\s]*)?$/u;
+    const domainName = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])$/u;
+    const statuses = { existing: "Déjà répertorié", new: "À vérifier" };
+
+    function normalizeDomain(address) {
+      let url;
+      try {
+        url = new URL(/^https?:\/\//iu.test(address) ? address : "https://" + address);
+      } catch {
+        return null;
+      }
+      if (url.username || url.password) return null;
+
+      const domain = url.hostname.replace(/\.$/u, "").replace(/^www\./u, "");
+      return domainName.test(domain) ? domain : null;
+    }
+
+    function extractDomains(text) {
+      const domains = new Set();
+      for (const line of text.split(/\r\n?|\n/u)) {
+        const addresses = line.match(linksInText) ?? [];
+        for (const cell of line.split(/[|\t,;]/u)) {
+          const value = cell.trim().replace(/^(?:[-*+]\s+|\d+[.)]\s+)/u, "").replace(/^["'<]+|["'>]+$/gu, "");
+          if (domainAndPath.test(value)) addresses.push(value);
+        }
+        for (const address of addresses) {
+          const domain = normalizeDomain(address);
+          if (domain) domains.add(domain);
+        }
+      }
+      return domains;
+    }
+
+    function compareDomains(existing, candidates) {
+      return Array.from(candidates, domain => ({
+        domain,
+        status: existing.has(domain) ? statuses.existing : statuses.new
+      }));
+    }
+
+    function createCsv(rows) {
+      return ["Domaine;Statut", ...rows.map(row => row.domain + ";" + row.status)].join("\r\n") + "\r\n";
+    }
+
+    const form = document.getElementById("comparison");
+    const existing = document.getElementById("existing");
+    const candidates = document.getElementById("candidates");
+    const message = document.getElementById("message");
+    const results = document.getElementById("results");
+    const summary = document.getElementById("summary");
+    const tableBody = document.getElementById("result-rows");
+    let rows = [];
+
+    function clearResults() {
+      rows = [];
+      results.hidden = true;
+      message.hidden = true;
+    }
+
+    function showMessage(text) {
+      message.hidden = false;
+      message.textContent = text;
+    }
+
+    function runComparison() {
+      clearResults();
+      const knownDomains = extractDomains(existing.value);
+      const candidateDomains = extractDomains(candidates.value);
+
+      if (existing.value.trim() && !knownDomains.size) {
+        showMessage("Aucun domaine reconnu dans le suivi existant.");
+        existing.focus();
+        return;
+      }
+      if (!candidateDomains.size) {
+        showMessage("Ajoute au moins un lien ou un nom de domaine dans les sites à vérifier.");
+        candidates.focus();
+        return;
+      }
+
+      rows = compareDomains(knownDomains, candidateDomains);
+      const content = document.createDocumentFragment();
+      for (const row of rows) {
+        const line = document.createElement("tr");
+        for (const value of [row.domain, row.status]) {
+          const cell = document.createElement("td");
+          cell.textContent = value;
+          line.append(cell);
+        }
+        content.append(line);
+      }
+
+      const alreadyListed = rows.filter(row => row.status === statuses.existing).length;
+      tableBody.replaceChildren(content);
+      results.hidden = false;
+      summary.textContent = alreadyListed + " dans le suivi · " + (rows.length - alreadyListed) + " à vérifier";
+    }
+
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      runComparison();
+    });
+
+    for (const field of [existing, candidates]) field.addEventListener("input", clearResults);
+
+    document.getElementById("source-file").addEventListener("change", async event => {
+      const file = event.target.files[0];
+      if (!file) return;
+      clearResults();
+      event.target.value = "";
+      try {
+        existing.value = await file.text();
+        showMessage("Fichier chargé « " + file.name + " ».");
+      } catch {
+        showMessage("Impossible de lire ce fichier. Tu peux coller le texte dans le formulaire.");
+      }
+    });
+
+    document.getElementById("example").addEventListener("click", () => {
+      existing.value = "[Annuaire régional](https://www.annuaire.example.org/fiche)\ncontact.example.org";
+      candidates.value = "https://annuaire.example.org/inscription\nnouveau.example.org\nwww.nouveau.example.org";
+      runComparison();
+    });
+
+    document.getElementById("export").addEventListener("click", () => {
+      if (!rows.length) return;
+      const csv = new Blob(["\uFEFF", createCsv(rows)], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(csv);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "tri-annuaires.csv";
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+  </script>
+</body>
+</html>
